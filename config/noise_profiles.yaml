@@ -1,0 +1,27 @@
+# Noise profiles — how the poller handles known high-volume rules.
+#
+# For rules that fire in storms (brute force, scanners, chatty health checks),
+# an entry here does two things BEFORE an investigation is ever queued:
+#   1. suppress_by  — investigate each new value of these fields once per
+#                     window, then just COUNT repeats instead of re-running.
+#                     (This is the Basic-license substitute for Elastic's
+#                      Platinum alert suppression.)
+#   2. mode         — "aggregate_only" tells the agent to run the short
+#                     summarize-and-file path (see soc-investigate skill),
+#                     not the full 6-step deep dive.
+#
+# match is by rule_name OR rule_uuid (either field works).
+
+profiles:
+  - rule_name: "RDP logon to SISIJUMP"
+    suppress_by: ["source.ip"]     # one investigation per attacking IP...
+    suppress_window_h: 24          # ...per 24h; repeats are counted, not re-run
+    mode: "aggregate_only"
+
+#  - rule_uuid: "<uuid>"
+#    suppress_by: ["host.name", "user.name"]
+#    suppress_window_h: 6
+#    mode: "full"                  # suppress volume but still deep-dive novel cases
+
+# Global default applied to ALL rules not listed above (set to 0 to disable):
+default_suppress_window_h: 0

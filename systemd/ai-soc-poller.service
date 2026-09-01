@@ -1,0 +1,19 @@
+[Unit]
+Description=AI SOC alert poller (Elastic -> queue -> Hermes Agent)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=aisoc
+Group=aisoc
+Environment=AI_SOC_HOME=/opt/ai-soc
+EnvironmentFile=-/opt/ai-soc/.env
+WorkingDirectory=/opt/ai-soc
+ExecStart=/opt/ai-soc/venv/bin/python /opt/ai-soc/poller/poller.py
+# hardening
+NoNewPrivileges=true
+PrivateTmp=false
+ProtectSystem=strict
+ReadWritePaths=/opt/ai-soc/data /tmp
+ProtectHome=read-only

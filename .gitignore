@@ -1,0 +1,20 @@
+# ---- Secrets / runtime state (NEVER commit) ----
+.env
+.env.*
+!.env.example
+certs/
+data/
+state.db
+
+# ---- Python / venv ----
+venv/
+__pycache__/
+*.pyc
+
+# ---- Misc ----
+*.log
+.DS_Store
+*.item.json
+
+# ---- backups ----
+*.bkp

@@ -1,0 +1,31 @@
+# ---- Model policy ----
+# Hermes session model (cheap tier, set in poller/run_investigations.sh via
+# HERMES_MODEL env or here for reference): glm-5.3-flash
+#
+# Escalated verdicts go through bin/verdict_escalate.py directly to the
+# OpenCode Go API with this model:
+escalation_model: "glm-5.3"          # alternatives: kimi-k2.6, kimi-k3 (expensive)
+
+# Models that must NEVER be used with SOC data:
+#   muse-spark-1.2-contributor -> trains on prompts
+#   grok-4.6 / gpt-5.6-luna    -> 30-day retention (raw log payloads)
+banned_models:
+  - "muse-spark-1.2-contributor"
+  - "grok-4.6"
+  - "gpt-5.6-luna"
+
+# ---- Escalation policy (used by the soc-investigate skill) ----
+# escalate when: severity in (high, critical) OR triage marks ambiguous
+escalate_severities: ["high", "critical"]
+
+# ---- Budget governor (investigation counts, enforced by poller) ----
+max_investigations_5h: 40
+max_investigations_day: 120
+max_batch_per_poll: 5
+
+# ---- Rule opt-in ----
+# Empty list = investigate alerts from ALL rules.
+# Recommended for Phase 2: list 5-10 rule names or uuids to start.
+rule_optin: []
+#  - "Suspicious PowerShell Execution"
+#  - "Multiple Failed Login Attempts"

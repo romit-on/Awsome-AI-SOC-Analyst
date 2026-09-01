@@ -1,0 +1,25 @@
+# Index allowlist — the ONLY indices any agent-issued query may touch.
+# Edit to match your datasets, then restart nothing (read per-call).
+allowlist:
+  - "logs-*"
+  - "filebeat-*"
+  - "winlogbeat-*"
+  - "auditbeat-*"
+  # add your specific data streams, e.g.:
+  # - "logs-fortinet*"
+  # - "logs-windows*"
+
+# Indices used by the canned entity_timeline templates
+timeline_indices:
+  - "logs-*"
+  - "filebeat-*"
+  - "winlogbeat-*"
+
+# Query guardrails
+max_lookback: "30d"     # hard cap on any time range
+max_rows: 500           # hard cap on LIMIT / size
+
+# Your own domains — excluded from IOC extraction (never enriched/reported)
+own_domains:
+  - "example.internal"
+  # - "sisimanuhome.in"

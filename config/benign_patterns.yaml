@@ -1,0 +1,12 @@
+# Analyst-curated benign patterns. Triage may shortcut to 'benign_pattern'
+# ONLY if an entry here matches AND the model independently agrees.
+# Keep entries specific — rule + entity + condition.
+patterns:
+  - rule_name: "Multiple Failed Login Attempts"
+    condition: "user.name is svc-backup AND source.ip in 10.0.0.0/8"
+    reason: "known misconfigured backup service account, ticket OPS-1234"
+    expires: "2026-12-31"
+#  - rule_name: "..."
+#    condition: "..."
+#    reason: "..."
+#    expires: "YYYY-MM-DD"
