@@ -1,19 +1,21 @@
 [Unit]
-Description=AI SOC alert poller (Elastic -> queue -> Hermes Agent)
+Description=AI SOC alert poller (Elastic -> queue -> triggers ai-soc-runner)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=aisoc
-Group=aisoc
+# Reference box runs as root (no aisoc user). For least privilege:
+#   useradd -r aisoc && chown -R aisoc /opt/ai-soc/data && uncomment:
+# User=aisoc
+# Group=aisoc
 Environment=AI_SOC_HOME=/opt/ai-soc
+# hand the (long) investigation batch to its own unit instead of a child process,
+# otherwise systemd kills the Hermes sessions when this oneshot exits
+Environment=AI_SOC_RUNNER_VIA_SYSTEMD=1
 EnvironmentFile=-/opt/ai-soc/.env
 WorkingDirectory=/opt/ai-soc
 ExecStart=/opt/ai-soc/venv/bin/python /opt/ai-soc/poller/poller.py
-# hardening
 NoNewPrivileges=true
-PrivateTmp=false
 ProtectSystem=strict
-ReadWritePaths=/opt/ai-soc/data /tmp
-ProtectHome=read-only
+ReadWritePaths=/opt/ai-soc/data

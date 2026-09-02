@@ -18,3 +18,12 @@ __pycache__/
 
 # ---- backups ----
 *.bkp
+
+# eval run outputs
+evals/results/
+
+# ---- eval data derived from REAL alerts (hostnames, users, IPs, hashes) ----
+# Never publish these. Build your own locally with evals/add_golden.py;
+# evals/golden.sample/ holds fabricated cases that are safe to commit.
+evals/golden/
+evals/results/

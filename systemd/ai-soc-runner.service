@@ -1,0 +1,18 @@
+[Unit]
+Description=AI SOC investigation runner (drains queue -> one Hermes session per alert group)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Runs as root on the reference box: Hermes lives in /root/.local and writes ~/.hermes.
+# For least privilege create the aisoc user, install hermes for it, then set User=/Group=.
+Environment=AI_SOC_HOME=/opt/ai-soc
+Environment=PATH=/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=RUNNER_MAX_ITEMS=5
+EnvironmentFile=-/opt/ai-soc/.env
+WorkingDirectory=/opt/ai-soc
+ExecStart=/opt/ai-soc/poller/run_investigations.sh
+# an investigation batch can legitimately take 5 x INVESTIGATION_TIMEOUT
+TimeoutStartSec=2h
+NoNewPrivileges=true

@@ -1,31 +1,106 @@
-# ---- Model policy ----
-# Hermes session model (cheap tier, set in poller/run_investigations.sh via
-# HERMES_MODEL env or here for reference): glm-5.3-flash
+# ---- Model policy (role -> model) ----
+# Every LLM call outside the Hermes session goes through soc/llm.py, which
+# reads this file. Roles pick a primary + fallback model; the fallback is
+# tried automatically on 429/5xx/timeout/empty-output.
 #
-# Escalated verdicts go through bin/verdict_escalate.py directly to the
-# OpenCode Go API with this model:
-escalation_model: "glm-5.3"          # alternatives: kimi-k2.6, kimi-k3 (expensive)
+# reasoning: "none" | "low" | "high"  (sent as reasoning_effort)
+#   - Qwen / DeepSeek / MiMo honour "none" -> no hidden thinking tokens (cheapest)
+#   - GLM models can NOT disable thinking; "none" is auto-mapped to "low"
+# max_tokens covers reasoning + answer for thinking models — keep headroom.
+roles:
+  verdict:                    # routine (low/medium, unambiguous) verdicts
+    primary: "qwen3.8-flash"
+    fallback: "deepseek-v4-flash"
+    reasoning: "none"
+    max_tokens: 1800
+    temperature: 0.1
+  verdict_escalated:          # high/critical, ambiguous, or routine said TP/SUSPICIOUS
+    primary: "glm-5.3"
+    fallback: "kimi-k2.6"
+    reasoning: "high"
+    max_tokens: 16000
+    temperature: 0.1
+  # --- defined for the next steps (query_plan.py / dual triage), unused today ---
+  query_gen:
+    primary: "kimi-k2.7-code"
+    fallback: "qwen3.7-plus"
+    reasoning: "none"
+    max_tokens: 1200
+    temperature: 0.0
+  triage_second_opinion:
+    primary: "deepseek-v4-flash"
+    fallback: "glm-5.3-flash"
+    reasoning: "none"
+    max_tokens: 800
+    temperature: 0.1
 
-# Models that must NEVER be used with SOC data:
+# Legacy key, still honoured: bin/verdict_escalate.py (shim) and the web
+# portal /config page edit this. It overrides roles.verdict_escalated.primary.
+escalation_model: "glm-5.3"
+
+# Models that must NEVER be used with SOC data (enforced in soc/llm.py):
 #   muse-spark-1.2-contributor -> trains on prompts
 #   grok-4.6 / gpt-5.6-luna    -> 30-day retention (raw log payloads)
 banned_models:
   - "muse-spark-1.2-contributor"
   - "grok-4.6"
+  - "grok-4.5"
   - "gpt-5.6-luna"
 
-# ---- Escalation policy (used by the soc-investigate skill) ----
-# escalate when: severity in (high, critical) OR triage marks ambiguous
+# ---- Escalation policy (decided in CODE by soc/routing.py, not by the agent) ----
+# escalate straight to the strong model when: alert OR triage severity is in
+# escalate_severities, or triage marked ambiguous.
 escalate_severities: ["high", "critical"]
+escalation_rules:
+  on_ambiguous: true
+  # after a routine (flash) verdict, get a strong-model second opinion when:
+  routine_verdicts_escalate: ["TP", "SUSPICIOUS"]
+  routine_min_confidence: 0.7
+  # a routine verdict that FAILS the citation gate is retried once on the
+  # strong model before being handed to a human as UNVERIFIED
+  retry_unverified_on_strong: true
+  # duplicate disposition: reuse the last verdict for the same rule/host/user
+  # within this many hours (zero model cost)
+  duplicate_reuse_hours: 24
 
-# ---- Budget governor (investigation counts, enforced by poller) ----
+# ---- Token limits for the verdict prompt (soc/verdict compaction) ----
+token_limits:
+  max_summary_chars: 500        # per evidence item summary
+  max_evidence_items: 24
+  max_notes_chars: 900          # timeline_notes / alert_summary / triage.notes
+  max_prompt_chars: 14000       # hard cap on the whole compacted investigation
+
+# ---- Budget governor ----
+# investigation COUNTS (enforced by poller before launching Hermes)
 max_investigations_5h: 40
 max_investigations_day: 120
 max_batch_per_poll: 5
+# DOLLARS, computed from llm_calls telemetry x pricing below. OpenCode Go caps
+# are $12/5h, $30/week, $60/month — keep headroom. Hermes session tokens are
+# NOT visible to us (Hermes owns that API call), so these track the tool-layer
+# calls only; treat them as a floor, not the full bill.
+budget_usd:
+  per_5h: 9.0
+  per_day: 20.0
+  per_month: 50.0
+
+# USD per 1M tokens [input, output]. Values marked ESTIMATE were not verified
+# against opencode.ai/zen/go pricing — fix them and cost telemetry follows.
+pricing:
+  glm-5.3-flash:      [0.15, 0.50]
+  glm-5.3:            [0.60, 2.20]    # ESTIMATE
+  kimi-k2.7-code:     [0.95, 4.00]
+  kimi-k2.6:          [0.60, 2.50]    # ESTIMATE
+  kimi-k3:            [3.00, 15.00]
+  deepseek-v4-flash:  [0.14, 0.28]    # ESTIMATE (peak/off-peak pricing exists)
+  mimo-v2.5:          [0.14, 0.28]
+  qwen3.8-flash:      [0.10, 0.40]    # ESTIMATE
+  qwen3.7-plus:       [0.40, 1.20]    # ESTIMATE
+  qwen3.7-max:        [1.20, 6.00]    # ESTIMATE (Hermes session model; not metered here)
+  default:            [1.00, 4.00]    # unknown models — deliberately pessimistic
 
 # ---- Rule opt-in ----
 # Empty list = investigate alerts from ALL rules.
-# Recommended for Phase 2: list 5-10 rule names or uuids to start.
 rule_optin: []
 #  - "Suspicious PowerShell Execution"
 #  - "Multiple Failed Login Attempts"

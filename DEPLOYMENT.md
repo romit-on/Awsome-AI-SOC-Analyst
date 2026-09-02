@@ -405,3 +405,143 @@ Budget/volume knobs: `config/models.yaml` (`max_investigations_5h/day`,
 * Nothing enqueued → alerts must be `open` and newer than checkpoint; reset with `sqlite3 /opt/ai-soc/data/state.db "DELETE FROM kv WHERE k='checkpoint'"`.
 * Investigation hangs / times out → check `INVESTIGATION_TIMEOUT` (default 900s). A reasoning session model will exhaust its tokens and time out on long investigations — keep `HERMES_MODEL` on a fast non-reasoning model.
 * No investigations running → the timer isn't installed in the reference box; run `cd /opt/ai-soc && AI_SOC_HOME=/opt/ai-soc ./venv/bin/python poller/poller.py` manually (it auto-fires the runner).
+
+
+## Verdict tiers, cost telemetry and evals (added 2026-09-02)
+
+**Verdicts are produced only by `bin/verdict.py <run_dir>`.** It reads
+`group.json` + `triage.json` + `investigation.json`, decides the tier in code
+(`soc/routing.py`), calls the model through `soc/llm.py`, validates every
+citation, and writes `verdict.json`:
+
+| Tier | When | Model (models.yaml `roles`) | Cost |
+|---|---|---|---|
+| deterministic | benign pattern verified (entry exists for *this* rule, not expired) or duplicate of a verdict < 24 h | none | 0 |
+| routine | low/medium, unambiguous | `roles.verdict` (flash, `reasoning: none`) | ~1–2k tokens |
+| escalated | high/critical, ambiguous, or routine said TP/SUSPICIOUS/low-confidence/failed gate | `roles.verdict_escalated` (strong) | 3–15k tokens |
+
+Token levers: `roles.<r>.reasoning` (`none` disables hidden thinking on
+Qwen/DeepSeek/MiMo; GLM only supports `low|high|max`), `roles.<r>.max_tokens`,
+`token_limits.*` (prompt compaction). Dollar caps: `budget_usd` — checked by
+the poller, the runner and every `llm.complete()` call; when exhausted the
+queue is held and any in-flight verdict returns `UNVERIFIED` with
+`budget_exhausted: true`.
+
+Telemetry: `venv/bin/python bin/queue_ctl.py cost | runs | budget`, portal
+dashboard cards + `/api/cost`. Only tool-layer calls are metered; the Hermes
+session model is billed by OpenCode Go but not visible here.
+
+Hermes session tokens: the session model (`qwen3.7-max`) also reasons by
+default. Set `agent.reasoning_effort: low` (or `none`) in `~/.hermes/config.yaml`
+to cut that; verify with one investigation before relying on it.
+
+Evals: see `evals/README.md`. Run `venv/bin/python -m unittest evals/test_gate.py`
+after any change to `bin/verdict.py`, `soc/routing.py` or `soc/llm.py`.
+
+## Portal: run visibility (added 2026-09-02)
+
+`/runs` and `/runs/<qid>` replace the old log-file list. Each run is folded
+from the queue row, the `runs` row, the artifacts in `data/runs/<qid>/`, the
+latest log, and the live `hermes chat` process list (`soc/runview.py`):
+
+| Health | Meaning |
+|---|---|
+| `running` | queue says running **and** a `hermes chat` process for this qid is alive |
+| `stalled` | process alive but the log has not grown for 5 min |
+| `orphaned` | queue says running, no process — runner died; use **Requeue** |
+| `failed` | runner gave up after 2 attempts; pips show where it died |
+| `no-case` | finished but no Kibana case recorded |
+| `not-acked` | case exists, alerts not acknowledged |
+| `needs-human` | verdict `UNVERIFIED` |
+| `ok` | case filed and alerts acknowledged |
+
+Progress pips = alert › triage › evidence › investigation › verdict › report
+› case › acked (from artifact files, so it updates mid-run; running pages
+auto-refresh every 10 s).
+
+Case evidence is written deterministically by the tools now:
+`case_write.py` → `<run>/case.json` + `runs.case_id`; `alert_status.py
+--queue-id` → `<run>/ack.json` + `runs.alerts_acked`. Older runs fall back to
+scraping the log. **Verify in Kibana** on the detail page asks Kibana
+(`GET /api/cases/<id>`) and ES (`kibana.alert.workflow_status` of the group's
+alert ids) what actually happened and stores the answer on the run.
+
+API: `/api/runs?health=orphaned`, `/api/runs/<qid>`, `POST /api/runs/<qid>/verify`.
+Full logs moved to `/logs/<file>`.
+
+## Scheduling (fixed 2026-09-02) — why "pending" never started
+
+Nothing launches investigations unless the poller runs. Install the timer:
+
+```bash
+cp systemd/ai-soc-poller.service systemd/ai-soc-poller.timer systemd/ai-soc-runner.service /etc/systemd/system/
+systemctl daemon-reload && systemctl enable --now ai-soc-poller.timer
+systemctl start ai-soc-poller.service      # run once right now
+journalctl -u ai-soc-runner.service -f     # watch the batch
+```
+
+Design: `ai-soc-poller.timer` (every 2 min) → `ai-soc-poller.service`
+(oneshot, `AI_SOC_RUNNER_VIA_SYSTEMD=1`) → `systemctl start --no-block
+ai-soc-runner.service` → `run_investigations.sh` drains up to
+`RUNNER_MAX_ITEMS`. The runner is a separate unit on purpose: a oneshot's
+children are killed when it exits, which would SIGKILL Hermes mid-investigation
+if the poller spawned it directly. Both units run as root on the reference
+box (Hermes lives in `/root/.local`); the `User=aisoc` lines are commented
+with instructions. The runner lock moved to `data/runner.lock` (a `/tmp` lock
+is defeated by `PrivateTmp`). The portal dashboard shows the timer state and
+has a **Poll & run now** button.
+
+## Manual mode + control console (2026-09-02, test phase)
+
+**No automation.** `ai-soc-poller.timer` is installed but **disabled** — nothing
+polls or investigates on its own. The pipeline only moves when a button in the
+console is pressed (or you run the CLI yourself).
+
+```bash
+systemctl is-enabled ai-soc-poller.timer     # -> disabled  (expected in test mode)
+systemctl enable --now ai-soc-poller.timer   # re-enable automation later
+```
+
+Every console action launches a real subprocess through `soc/control.py`,
+records it in the `jobs` table, streams its output to `data/jobs/<id>.log`, and
+shows the exact command line in the UI (**Jobs** page). Jobs survive a console
+restart and can be killed from the UI.
+
+| Console action | Command it runs |
+|---|---|
+| Pull & run | `poller.py --limit N [--since W] [--max-enqueue M] [--force]` |
+| Pull only | `poller.py --no-run --since W --max-enqueue M [--no-checkpoint]` |
+| Run queue | `run_investigations.sh N` (env `HERMES_MODEL`, `INVESTIGATION_TIMEOUT`, `RUNNER_FORCE`) |
+| Run this item | `run_investigations.sh 1 <qid>` (claims that one item only) |
+| Re-run verdict | `verdict.py data/runs/<qid> --tier auto\|routine\|escalated [--model M]` |
+| File case / Acknowledge | `case_write.py create …` / `alert_status.py --ids … --queue-id <qid>` |
+| Kill | SIGTERM to the job's process group / the run's hermes session |
+
+New poller flags: `--since` (ES date math, e.g. `now-7d` — the reference cluster's
+newest open alert is days old, so the default 1h window finds nothing),
+`--max-enqueue` (cap a manual backlog pull), `--no-checkpoint` (replay a window),
+`--limit`, `--force` (bypass budget gates while testing).
+
+Console pages: **Control** (the three pipeline buttons, active jobs, live
+investigations, attention list, spend by model), **Queue** (per-item run/requeue/
+skip/kill/delete), **Runs** + run detail, **Jobs** (command + live output),
+**Models** (role→model editor: primary/fallback/reasoning/max_tokens/temperature,
+escalation rules, budgets, prompt compaction — writes models.yaml with a .bak),
+**Skills**, **Policy** (endpoints, rule opt-in, checkpoint reset, dedup clear).
+
+Run it: `venv/bin/python -m soc.webapp` or `systemctl enable --now ai-soc-web`.
+
+### investigation.json is untrusted input too (fix 2026-09-02)
+
+`investigation.json` is written freehand by the agent, so `bin/verdict.py`
+normalises it before use (`norm_investigation` / `norm_evidence` / `norm_intel`
+/ `norm_triage`) instead of assuming the documented shape. Handled: `evidence`
+as a list of strings (`"esql-1: 42 rows"` → ref `esql-1`), as a `{ref: summary}`
+mapping, or as dicts missing `ref`/`summary`; `intel.details` as strings
+(the real failure: `'str' object has no attribute 'get'`); `intel` or `triage`
+as a bare string; `investigation_questions` as a string; the whole file not
+being an object. A malformed artifact must never cost a verdict.
+
+Citation gate note: `valid_refs` now comes from the **compacted payload**, so a
+ref dropped by `token_limits.max_evidence_items` is not citable — the model can
+only cite evidence it was actually shown.

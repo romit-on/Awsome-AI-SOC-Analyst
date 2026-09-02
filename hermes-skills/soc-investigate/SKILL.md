@@ -1,7 +1,7 @@
 ---
 name: soc-investigate
 description: Master procedure for investigating an Elastic SIEM alert group end-to-end. Use whenever asked to investigate an alert, alert group, detection, or SOC queue item. Orchestrates triage, evidence queries, entity timeline, threat-intel enrichment, verdict, and case filing via the /opt/ai-soc tools.
-version: 1.0.0
+version: 1.1.0
 required_environment_variables:
   - AI_SOC_HOME
 ---
@@ -25,6 +25,9 @@ in order. All tools live in `/opt/ai-soc/bin/` and are run with
    outside `/opt/ai-soc/data/runs/`, never install anything.
 3. **Every claim needs a citation.** Track evidence refs (`esql-1`,
    `timeline-host`, `ti-1`, ...) and cite them in the report.
+   **The verdict itself is produced only by `bin/verdict.py`** (Step 6) — it
+   picks the model tier in code and rejects uncited claims. Never write a
+   verdict yourself, never call a model API directly.
 4. **You never close alerts.** Maximum status change: `acknowledged`.
 5. **Max 3 query iterations** in step 3. If still unclear, say so in the
    report — an honest "inconclusive" beats a confident guess.
@@ -39,7 +42,11 @@ in order. All tools live in `/opt/ai-soc/bin/` and are run with
 10. **Fast-path simple alerts.** For medium/low severity alerts whose evidence
     is only failed auth / port scanning / no successful action (no logon
     success, no process execution), skip steps 4–5 (timeline + threat intel)
-    and go straight to a 5-line FP/BENIGN verdict in steps 6–7.
+    and go straight to Step 6 (`verdict.py`) with the evidence you have.
+11. **Keep `investigation.json` compact.** Each evidence `summary` is ≤ 2
+    sentences with the numbers that matter (counts, times, names); never
+    paste raw rows. `doc_ids` may be empty. It is the verdict model's whole
+    input — short and precise beats long.
 
 ## Procedure
 
@@ -56,8 +63,12 @@ Read the rule description, reason, and entities. Record ref `alert-0`.
 ### Step 2 — Triage
 Load the **soc-triage** skill and follow it. Write its JSON output to
 `$RUN/triage.json`.
-- If disposition is `benign_pattern` or `duplicate`: skip to Step 7 with a
-  short report; set alerts to `acknowledged`; done.
+- If disposition is `benign_pattern` or `duplicate`: write a minimal
+  `$RUN/investigation.json` (alert_summary + evidence entries for `alert-0`
+  and `esql-freq` only) and go straight to **Step 6** — `verdict.py`
+  verifies the benign pattern / duplicate in code and answers with **zero
+  model cost** (or falls back to a cheap model if it cannot verify the claim).
+  Then Step 7.
 - If `investigate`: continue with its `investigation_questions`.
 
 ### Step 3 — Evidence queries (max 3 iterations)
@@ -87,22 +98,26 @@ process ancestry oddities, rare actions, activity outside business hours.
 Load the **soc-threat-intel** skill and follow it. Ref `ti-1`. Skip cleanly
 if OpenCTI is not configured (the tool tells you).
 
-### Step 6 — Verdict
-Build `$RUN/investigation.json`:
+### Step 6 — Verdict (tool only — one command)
+Build `$RUN/investigation.json` (compact, see rule 11):
 ```json
 {"alert_summary": "...", "triage": <triage.json>,
- "evidence": [{"ref": "esql-1", "summary": "...", "doc_ids": ["index/_id"]}],
- "timeline_notes": "...", "intel": {...}}
+ "evidence": [{"ref": "esql-1", "summary": "...", "doc_ids": []}],
+ "timeline_notes": "...", "intel": {"iocs_checked": 5, "iocs_known": 0, "details": [...]}}
 ```
-**Escalation check** (read `/opt/ai-soc/config/models.yaml`): if severity is in
-`escalate_severities`, OR triage flagged ambiguity, OR your own confidence
-< 0.7 — run the strong-model verdict:
+Then run exactly:
 ```
-/opt/ai-soc/venv/bin/python /opt/ai-soc/bin/verdict_escalate.py $RUN/investigation.json > $RUN/verdict.json
+/opt/ai-soc/venv/bin/python /opt/ai-soc/bin/verdict.py $RUN
 ```
-Otherwise produce the verdict yourself in the exact same JSON schema (see
-soc-report skill) and save it to `$RUN/verdict.json`. If the tool returns
-`UNVERIFIED`, keep that verdict — a human must review.
+It reads `group.json` + `triage.json` + `investigation.json`, decides the
+tier itself (deterministic → routine flash model → strong-model escalation
+on high/critical, ambiguity, or a routine TP/SUSPICIOUS/low-confidence
+answer), validates every citation, writes `$RUN/verdict.json`, and prints
+the verdict JSON. Read the printed output — do **not** `cat` the file again.
+- Do not read `models.yaml`, do not decide escalation, do not edit the verdict.
+- If it returns `UNVERIFIED`, keep it: file the case as UNVERIFIED with the
+  `citation_gate`/`error` detail in Caveats — a human must review.
+- `tier`, `model`, `route_reasons`, `cost_usd` in the output go into the report.
 
 ### Step 7 — Report & file
 Load the **soc-report** skill and follow it exactly to write the case,

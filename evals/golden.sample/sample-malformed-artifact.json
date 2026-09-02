@@ -1,0 +1,63 @@
+{
+ "id": "sample-malformed-artifact",
+ "reviewed": true,
+ "notes": "Fabricated. Regression case for the 2026-09-02 crash: evidence as plain strings and intel.details as strings. verdict.py must normalise, not fail.",
+ "expected": {
+  "verdict": "FP",
+  "allowed": [
+   "FP",
+   "BENIGN_TP",
+   "TP",
+   "SUSPICIOUS"
+  ],
+  "min_confidence": 0.0,
+  "techniques_any": []
+ },
+ "group": {
+  "rule_name": "Suspicious PowerShell Execution",
+  "rule_uuid": "00000000-0000-0000-0000-0000000000a3",
+  "host": "APP02",
+  "user": "svc-deploy",
+  "severity": "low",
+  "alert_count": 2
+ },
+ "triage": {
+  "disposition": "investigate",
+  "severity_est": "low",
+  "ambiguous": false,
+  "investigation_questions": [
+   "Is this the deployment agent?"
+  ],
+  "notes": "Encoded command from the deploy service account."
+ },
+ "investigation": {
+  "alert_summary": "powershell -enc from svc-deploy on APP02 during the release window.",
+  "evidence": [
+   "alert-0: encoded PowerShell, parent = deploy-agent.exe",
+   "esql-freq | fires every release, ~8/week on APP02",
+   "decoded command matches the published release script"
+  ],
+  "timeline_notes": "Matches the 02:00 release window.",
+  "intel": {
+   "iocs_checked": 0,
+   "iocs_known": 0,
+   "details": [
+    "no IOCs extracted"
+   ]
+  }
+ },
+ "mock_response": {
+  "verdict": "FP",
+  "confidence": 0.9,
+  "mitre_techniques": [],
+  "kill_chain_stage": "n/a",
+  "reasoning": "Scheduled deployment activity [ref:alert-0]; chronic and expected [ref:esql-freq].",
+  "recommended_actions": [
+   "tune the rule to except deploy-agent.exe"
+  ],
+  "cited_refs": [
+   "alert-0",
+   "esql-freq"
+  ]
+ }
+}

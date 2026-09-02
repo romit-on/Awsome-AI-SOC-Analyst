@@ -55,7 +55,8 @@ def create(a) -> None:
         "settings": {"syncAlerts": False},
     }
     case = es_client.kibana("POST", "/api/cases", body)
-    out = {"case_id": case.get("id"), "title": case.get("title")}
+    out = {"case_id": case.get("id"), "title": case.get("title"),
+           "url": f"{settings.KIBANA_URL.rstrip('/')}/app/security/cases/{case.get('id')}"}
 
     if a.finding:
         finding = json.loads(Path(a.finding).read_text())
@@ -65,7 +66,33 @@ def create(a) -> None:
         res = es_client.index_doc(idx, finding)
         out["finding_doc"] = f"{idx}/{res.get('_id')}"
         out["attach"] = attach_alerts(case.get("id"), finding)
+    _persist(a, out)
     print(json.dumps(out, indent=2))
+
+
+def _persist(a, out: dict) -> None:
+    """Record the case deterministically: <run_dir>/case.json + runs table.
+
+    The run dir is the report.md's directory when it lives under data/runs/,
+    else data/runs/<queue_id> from the finding. Never fails the filing.
+    """
+    try:
+        run_dir = Path(a.md).resolve().parent
+        qid = run_dir.name
+        if run_dir.parent != (settings.DATA_DIR / "runs").resolve():
+            qid = (json.loads(Path(a.finding).read_text()).get("queue_id") if a.finding else None) or ""
+            run_dir = settings.DATA_DIR / "runs" / qid if qid else None
+        rec = dict(out, severity=a.severity, tags=a.tags,
+                   created_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        if run_dir:
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "case.json").write_text(json.dumps(rec, indent=1))
+        if qid:
+            from soc import state
+            state.run_set_case(qid, out.get("case_id"), out.get("title"), out.get("finding_doc"),
+                               (out.get("attach") or {}).get("attached_alerts"))
+    except Exception as e:  # noqa: BLE001
+        out["persist_warning"] = str(e)[:200]
 
 
 def comment(a) -> None:

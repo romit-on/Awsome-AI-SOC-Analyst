@@ -472,3 +472,24 @@ Installed under `~/.hermes/skills/` and mirrored in `hermes-skills/`:
   Kibana case (discovered required `rule.id` in the Cases comment payload).
 * **Malware SOP:** added `soc-atk-malware` (not in the original design) per
   ops requirement for a rigorous, citable malware-investigation procedure.
+
+### 12.7 Verdict layer rebuilt as multi-model (2026-09-02)
+
+The single-model gap in §12.6 is closed for the verdict stage:
+
+* `soc/llm.py` — role→model client over `config/models.yaml` `roles`
+  (primary + fallback, banned list enforced in code, `reasoning_effort`
+  control, token/USD telemetry into `llm_calls`, dollar budget gate).
+* `soc/routing.py` — tier decided in code from `group.json` + `triage.json`:
+  deterministic (verified benign pattern / duplicate → zero tokens) →
+  routine flash model → strong model on severity/ambiguity, or as a second
+  opinion when the flash verdict says TP/SUSPICIOUS, is low-confidence, or
+  fails the citation gate.
+* `bin/verdict.py` — the only verdict path; every tier passes the citation
+  gate (fixes the design gap where self-produced verdicts were ungated).
+  `bin/verdict_escalate.py` is now a shim.
+* `evals/` — golden-set harness (`run_eval.py --live`, `test_gate.py`,
+  `add_golden.py`); pass gate = accuracy ≥ 0.90 and zero invalid citations.
+
+Still single-model: the Hermes session itself (triage, query writing,
+report). Next: `bin/query_plan.py` on a code model, dual-model triage.

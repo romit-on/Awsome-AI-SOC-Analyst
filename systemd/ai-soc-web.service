@@ -1,0 +1,19 @@
+[Unit]
+Description=AI SOC control console (manual-mode web UI)
+After=network.target
+
+[Service]
+Type=simple
+Environment=AI_SOC_HOME=/opt/ai-soc
+Environment=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-/opt/ai-soc/.env
+WorkingDirectory=/opt/ai-soc
+ExecStart=/opt/ai-soc/venv/bin/python -m soc.webapp
+Restart=on-failure
+RestartSec=5
+# The console starts and kills investigation processes, so it must NOT be
+# sandboxed away from /root/.hermes or /tmp. Keep it on a trusted network.
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

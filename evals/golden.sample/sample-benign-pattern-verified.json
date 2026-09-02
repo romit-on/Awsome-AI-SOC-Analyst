@@ -1,0 +1,56 @@
+{
+ "id": "sample-benign-pattern-verified",
+ "reviewed": true,
+ "notes": "Fabricated. Rule has an unexpired benign_patterns.yaml entry and triage agrees -> deterministic BENIGN_TP with zero model tokens.",
+ "expected": {
+  "verdict": "BENIGN_TP",
+  "allowed": [
+   "BENIGN_TP",
+   "FP"
+  ],
+  "min_confidence": 0.5,
+  "techniques_any": [],
+  "tier": "deterministic"
+ },
+ "group": {
+  "rule_name": "Multiple Failed Login Attempts",
+  "rule_uuid": "00000000-0000-0000-0000-0000000000a1",
+  "host": "BKP01",
+  "user": "svc-backup",
+  "severity": "medium",
+  "alert_count": 12
+ },
+ "triage": {
+  "disposition": "benign_pattern",
+  "severity_est": "low",
+  "ambiguous": false,
+  "benign_pattern_matched": "Multiple Failed Login Attempts",
+  "burst": {
+   "is_burst": true,
+   "count": 12
+  },
+  "investigation_questions": [],
+  "notes": "svc-backup failing auth from the backup subnet; matches the known OPS-1234 misconfiguration."
+ },
+ "investigation": {
+  "alert_summary": "12 failed logons for svc-backup from 192.0.2.15 on BKP01.",
+  "evidence": [
+   {
+    "ref": "alert-0",
+    "summary": "Event 4625 x12, user svc-backup, src 192.0.2.15, LogonType 3.",
+    "doc_ids": []
+   },
+   {
+    "ref": "esql-freq",
+    "summary": "Rule fires ~40/day on BKP01 only, for 30 days.",
+    "doc_ids": []
+   }
+  ],
+  "timeline_notes": "",
+  "intel": {
+   "iocs_checked": 0,
+   "iocs_known": 0,
+   "details": []
+  }
+ }
+}

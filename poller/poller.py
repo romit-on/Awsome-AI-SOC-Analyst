@@ -13,7 +13,9 @@ Zero tokens are spent when there is nothing to investigate.
 """
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -28,7 +30,7 @@ BATCH = 200
 
 
 def fetch_new_alerts(checkpoint: str) -> list[dict]:
-    gte = checkpoint if checkpoint == DEFAULT_CHECKPOINT \
+    gte = checkpoint if checkpoint.startswith("now") \
         else f"{checkpoint}||-{OVERLAP_SECONDS}s"
     body = {
         "size": BATCH,
@@ -68,6 +70,19 @@ def field_value(src: dict, dotted: str) -> str:
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description="Pull open alerts -> queue; optionally launch the runner.")
+    ap.add_argument("--no-run", action="store_true", help="enqueue only; never launch investigations")
+    ap.add_argument("--limit", type=int, default=None, help="max items to hand the runner this cycle")
+    ap.add_argument("--force", action="store_true", help="ignore the budget gate (manual/testing)")
+    ap.add_argument("--since", default=None,
+                    help="fetch alerts newer than this instead of the saved checkpoint "
+                         "(ES date math like now-7d, or an ISO timestamp)")
+    ap.add_argument("--max-enqueue", type=int, default=None,
+                    help="stop enqueuing after N new groups (manual pulls of a big backlog)")
+    ap.add_argument("--no-checkpoint", action="store_true",
+                    help="do not advance the saved checkpoint (replay the same window again)")
+    args = ap.parse_args()
+
     cfg = settings.models_cfg()
     optin = set(cfg.get("rule_optin", []))          # empty set = all rules
     max_5h = int(cfg.get("max_investigations_5h", 40))
@@ -81,7 +96,7 @@ def main() -> None:
     profiles = noise.get("profiles", []) or []
     default_window_h = int(noise.get("default_suppress_window_h", 0) or 0)
 
-    checkpoint = state.get_checkpoint(DEFAULT_CHECKPOINT)
+    checkpoint = args.since or state.get_checkpoint(DEFAULT_CHECKPOINT)
     hits = fetch_new_alerts(checkpoint)
 
     new_ids, enqueued, suppressed, latest_ts = [], 0, 0, None
@@ -119,6 +134,8 @@ def main() -> None:
                 suppressed += 1
                 continue
 
+        if args.max_enqueue is not None and enqueued >= args.max_enqueue:
+            continue
         gkey = state.group_key(rule_uuid, str(host), str(user))
         qid = state.enqueue(gkey, {
             "alert_ids": [aid],
@@ -138,23 +155,45 @@ def main() -> None:
 
     if new_ids:
         state.mark_seen(new_ids)
-    if latest_ts:
+    if latest_ts and not args.no_checkpoint:
         state.set_checkpoint(latest_ts)
 
     pending = state.pending_count()
-    print(json.dumps({"fetched": len(hits), "new": len(new_ids),
+    print(json.dumps({"window_from": checkpoint, "fetched": len(hits), "new": len(new_ids),
                       "enqueued": enqueued, "suppressed": suppressed,
-                      "pending": pending}))
+                      "pending": pending,
+                      "checkpoint": "held" if args.no_checkpoint else (latest_ts or "unchanged")}))
 
-    if pending == 0:
+    if pending == 0 or args.no_run:
+        if args.no_run and pending:
+            print(json.dumps({"note": f"--no-run: {pending} item(s) queued, runner NOT launched"}))
         return
-    if not state.budget_ok(max_5h, max_day):
+    if not args.force and not state.budget_ok(max_5h, max_day):
         print(json.dumps({"note": "budget window exhausted; queue held"}))
         return
+    usd_ok, why = state.cost_ok(cfg.get("budget_usd"))
+    if not args.force and not usd_ok:
+        print(json.dumps({"note": f"LLM dollar budget exhausted ({why}); queue held"}))
+        return
+    launch_runner(args.limit or min(pending, max_parallel_batch))
+
+
+def launch_runner(n: int) -> None:
+    """Start the investigation batch. Under systemd the runner is its own unit
+    (ai-soc-runner.service) so it outlives this oneshot; otherwise a detached
+    child. Either way run_investigations.sh's flock prevents overlap."""
+    if os.environ.get("AI_SOC_RUNNER_VIA_SYSTEMD") == "1":
+        r = subprocess.run(["systemctl", "start", "--no-block", "ai-soc-runner.service"],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            print(json.dumps({"runner": "ai-soc-runner.service started", "items": n}))
+            return
+        print(json.dumps({"warn": f"systemctl failed ({r.stderr.strip()[:120]}); falling back to child process"}))
     subprocess.Popen(  # fire and forget; runner handles locking
-        [str(RUNNER), str(min(pending, max_parallel_batch))],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        [str(RUNNER), str(n)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
+    print(json.dumps({"runner": "child process started", "items": n}))
 
 
 if __name__ == "__main__":
